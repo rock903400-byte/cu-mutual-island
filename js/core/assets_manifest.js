@@ -2,7 +2,7 @@
    多媒體豪華素材槽位清單 (v14 — 支援 10 句媠聲台語彩蛋與自動降級)
    ========================================================================== */
 window.ASSETS_MANIFEST = {
-  model3d: 'assets/models/carnival_island.glb',
+  model3d: 'assets/models/mutual_island.glb?v=2',
   videos: {
     // 2026-11-24 換成 Google Flow 重新生成的版本（原片 5.1 秒起高鐵一台變兩台）；換影片後把 ?v= 加 1
     intro: 'assets/videos/intro_carnival.mp4?v=2',
@@ -66,7 +66,7 @@ window.ASSETS_MANIFEST = {
       return this.detected;
     }
     try {
-      const res = await fetch('assets/manifest.json?v=15', { cache: 'no-store' });
+      const res = await fetch('assets/manifest.json?v=16', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         this.detected.model3d = Boolean(data.model3d);

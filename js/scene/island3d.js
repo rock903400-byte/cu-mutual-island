@@ -10,6 +10,7 @@
    ========================================================================== */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const HEX_R = 2.08;
 const HEX_GAP = 1.03;
@@ -102,25 +103,25 @@ const TIME_PRESETS = {
     skyTop: 0x8aa8c7, skyMid: 0xe8c4b0, skyBot: 0xf6dfc8,
     fog: 0xebd4c2, sunColor: 0xffd7b0, sunIntensity: 1.35, sunPos: [-18, 11, 14],
     hemiSky: 0xfff0e2, hemiGround: 0x8a9c7d, hemiIntensity: 1.05,
-    ocean: 0x6ea6b5, nightFactor: 0.22
+    ocean: 0x6ea6b5, nightFactor: 0.22, foam: 0.5
   },
   day: {
     skyTop: 0x8ec4d8, skyMid: 0xc9e4ec, skyBot: 0xf1ebd9,
     fog: 0xd5e6e6, sunColor: 0xfff7e6, sunIntensity: 1.55, sunPos: [16, 24, 15],
     hemiSky: 0xfffdf8, hemiGround: 0x99b385, hemiIntensity: 1.18,
-    ocean: 0x66aab8, nightFactor: 0.0
+    ocean: 0x66aab8, nightFactor: 0.0, foam: 0.62
   },
   sunset: {
     skyTop: 0x4a466e, skyMid: 0xd47d64, skyBot: 0xf2c288,
     fog: 0xdca583, sunColor: 0xff9b56, sunIntensity: 1.45, sunPos: [20, 7.5, -12],
     hemiSky: 0xffc6a3, hemiGround: 0x6b584d, hemiIntensity: 0.92,
-    ocean: 0x4a7d94, nightFactor: 0.62
+    ocean: 0x4a7d94, nightFactor: 0.62, foam: 0.42
   },
   night: {
     skyTop: 0x0f1830, skyMid: 0x1a2c4f, skyBot: 0x263f66,
     fog: 0x192948, sunColor: 0x9abdf5, sunIntensity: 0.6, sunPos: [-14, 18, -14],
     hemiSky: 0x48659c, hemiGround: 0x1e2838, hemiIntensity: 0.68,
-    ocean: 0x1a3a54, nightFactor: 1.0
+    ocean: 0x1a3a54, nightFactor: 1.0, foam: 0.16
   }
 };
 
@@ -177,15 +178,39 @@ let latestTour = null;
 const viewOffsetTarget = { x: 0, y: 0 };
 const viewOffsetCur = { x: 0, y: 0 };
 
-// Material helpers
+// ===== v17 Blender 混合升級：環境柔光、共用材質、InstancedMesh、GLB 精雕地標 =====
+const GLB_URL_DEFAULT = 'assets/models/mutual_island.glb';
+const DRACO_PATH = 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/';
+const ENV_CLAY = 0.38;     // 霧面黏土材質的環境光強度（白天）
+const ENV_SHINY = 0.7;     // 窗戶、金屬
+let envTexture = null;     // 只套在精雕建築與金屬材質（不套滿版海面與遠山，省手機 75% IBL 算力）
+let envMats = [];          // 需要隨日夜調整 envMapIntensity 的材質
+let currentTimeKey = 'day';
+let currentNight = 0;
+const glbState = { loaded: false, failed: false, mascot: null, mascotArm: null, props: {} };
+const matCache = new Map();
+const propRegistry = new Map();   // host(Group) -> { tree: {round:[], pine:[], sakura:[]}, lamp: [] }
+let instRecords = [];             // 已建好的 InstancedMesh 紀錄（GLB 載入後用精雕版重建）
+let glowSprites = [];
+let petals = null;
+let isletRefs = {};
+
+// Material helpers（相同顏色／參數共用同一個材質，減少手機的記憶體與切換成本）
 function mat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({
+  const cacheable = !opts.transparent;
+  const key = cacheable ? `${color}|${JSON.stringify(opts)}` : null;
+  if (key && matCache.has(key)) return matCache.get(key);
+  const m = new THREE.MeshStandardMaterial({
     color,
     roughness: opts.roughness ?? 0.82,
     metalness: opts.metalness ?? 0.03,
     flatShading: opts.flat ?? true,
     ...opts
   });
+  m.envMapIntensity = (opts.metalness ?? 0.03) > 0.2 ? ENV_SHINY : ENV_CLAY;
+  envMats.push(m);
+  if (key) matCache.set(key, m);
+  return m;
 }
 
 function makeWinMat() {
@@ -196,7 +221,9 @@ function makeWinMat() {
     roughness: 0.3,
     metalness: 0.08
   });
+  m.envMapIntensity = ENV_SHINY;
   glowingWindows.push(m);
+  envMats.push(m);
   return m;
 }
 
@@ -209,6 +236,126 @@ function makeGlowMat(col = 0xffe28a) {
   });
   lanternMats.push(m);
   return m;
+}
+
+// ----- 樹與路燈：先登記位置，最後用 InstancedMesh 一次畫出（每格每種只有 1～2 個 draw call） -----
+function propHost(parent) {
+  return (parent.userData && parent.userData.instHost) || parent;
+}
+
+function propBucket(parent) {
+  const host = propHost(parent);
+  let b = propRegistry.get(host);
+  if (!b) {
+    b = { tree: { round: [], pine: [], sakura: [] }, lamp: [] };
+    propRegistry.set(host, b);
+  }
+  return b;
+}
+
+let procProtoCache = null;
+function colorize(geo, hex) {
+  const c = new THREE.Color(hex);
+  const n = geo.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+function at(geo, x, y, z) { geo.translate(x, y, z); return geo; }
+function toNonIndexed(geo) { return geo.index ? geo.toNonIndexed() : geo; }
+
+function procProtos() {
+  if (procProtoCache) return procProtoCache;
+  const mk = (parts) => mergeGeometries(parts.map(toNonIndexed), false);
+  const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.03, flatShading: true });
+  treeMat.envMapIntensity = ENV_CLAY;
+  envMats.push(treeMat);
+  const trunk = () => colorize(at(new THREE.CylinderGeometry(0.03, 0.045, 0.22, 5), 0, 0.11, 0), PAL.woodDark);
+  const round = mk([trunk(), colorize(at(new THREE.DodecahedronGeometry(0.18, 0), 0, 0.34, 0), PAL.sage)]);
+  const pine = mk([trunk(), colorize(at(new THREE.ConeGeometry(0.19, 0.34, 6), 0, 0.32, 0), PAL.pineDark),
+    colorize(at(new THREE.ConeGeometry(0.13, 0.26, 6), 0, 0.50, 0), PAL.pineMid)]);
+  const sakura = mk([trunk(), colorize(at(new THREE.DodecahedronGeometry(0.19, 0), 0, 0.36, 0), PAL.sakura)]);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x524c46, roughness: 0.82, metalness: 0.03, flatShading: true });
+  envMats.push(poleMat);
+  poleMat.envMapIntensity = ENV_CLAY;
+  procProtoCache = {
+    tree: {
+      round: [{ geometry: round, material: treeMat }],
+      pine: [{ geometry: pine, material: treeMat }],
+      sakura: [{ geometry: sakura, material: treeMat }]
+    },
+    lamp: [
+      { geometry: at(new THREE.CylinderGeometry(0.014, 0.018, 0.36, 5), 0, 0.18, 0), material: poleMat },
+      { geometry: at(new THREE.SphereGeometry(0.045, 6, 6), 0, 0.38, 0), material: makeGlowMat(0xffe185) }
+    ]
+  };
+  return procProtoCache;
+}
+
+function addMicroTree(parent, x, y, z, style = 'round', s = 1) {
+  const b = propBucket(parent);
+  (b.tree[style] || b.tree.round).push({ x, y, z, s });
+}
+
+function buildInstances(host, protos, placements, kind, style) {
+  if (!placements.length || !protos || !protos.length) return;
+  const meshes = [];
+  const m4 = new THREE.Matrix4();
+  protos.forEach((p) => {
+    const im = new THREE.InstancedMesh(p.geometry, p.material, placements.length);
+    placements.forEach((pl, i) => {
+      m4.compose(new THREE.Vector3(pl.x, pl.y, pl.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (pl.x * 7.3 + pl.z * 3.1) % 6.28),
+        new THREE.Vector3(pl.s || 1, pl.s || 1, pl.s || 1));
+      im.setMatrixAt(i, m4);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    const isFarOrLamp = kind === 'lamp' || Boolean(host.userData && host.userData.noShadow);
+    im.castShadow = !isFarOrLamp;
+    im.receiveShadow = !isFarOrLamp;
+    host.add(im);
+    meshes.push(im);
+  });
+  instRecords.push({ host, kind, style, placements, meshes });
+}
+
+function flushInstancedProps() {
+  const protos = procProtos();
+  propRegistry.forEach((b, host) => {
+    ['round', 'pine', 'sakura'].forEach((st) => buildInstances(host, protos.tree[st], b.tree[st], 'tree', st));
+    buildInstances(host, protos.lamp, b.lamp, 'lamp', null);
+    b.lamp.forEach((pl) => addGlowSprite(host, new THREE.Vector3(pl.x, pl.y + 0.39, pl.z), 0.42));
+  });
+}
+
+// GLB 載入後：樹與路燈改用 Blender 精雕版（多個材質 → 每個材質一個 InstancedMesh）
+function swapInstancesToGlb() {
+  const protoOf = (name) => {
+    const root = glbState.props[name];
+    if (!root) return null;
+    root.updateMatrixWorld(true);
+    const out = [];
+    root.traverse((o) => {
+      if (o.isMesh) {
+        const g = o.geometry.clone();
+        g.applyMatrix4(o.matrixWorld);
+        out.push({ geometry: g, material: o.material });
+      }
+    });
+    return out.length ? out : null;
+  };
+  const glbProtos = {
+    tree: { round: protoOf('prop_tree_round'), pine: protoOf('prop_tree_pine'), sakura: protoOf('prop_tree_sakura') },
+    lamp: protoOf('prop_lamp')
+  };
+  const old = instRecords;
+  instRecords = [];
+  old.forEach((rec) => {
+    const protos = rec.kind === 'lamp' ? glbProtos.lamp : glbProtos.tree[rec.style];
+    if (!protos) { instRecords.push(rec); return; }
+    rec.meshes.forEach((im) => { rec.host.remove(im); im.dispose && im.dispose(); });
+    buildInstances(rec.host, protos, rec.placements, rec.kind, rec.style);
+  });
 }
 
 // Canvas 圓角路徑：不用 ctx.roundRect（iOS 16 以前的 Safari 沒有，會讓整座 3D 島載不出來）
@@ -347,35 +494,7 @@ function redrawLabel(entry, patch) {
   ud.tex.needsUpdate = true;
 }
 
-// Micro architectural helpers (Fine Miniature Scale!)
-function addMicroTree(parent, x, y, z, style = 'round', s = 1) {
-  const g = new THREE.Group();
-  const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.22, 5), mat(PAL.woodDark));
-  tr.position.y = 0.11;
-  g.add(tr);
-
-  if (style === 'pine') {
-    const c1 = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.34, 6), mat(PAL.pineDark));
-    c1.position.y = 0.32;
-    c1.castShadow = true;
-    const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.26, 6), mat(PAL.pineMid));
-    c2.position.y = 0.50;
-    g.add(c1, c2);
-  } else if (style === 'sakura') {
-    const k = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19, 0), mat(PAL.sakura));
-    k.position.y = 0.36;
-    k.castShadow = true;
-    g.add(k);
-  } else {
-    const k = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), mat(PAL.sage));
-    k.position.y = 0.34;
-    k.castShadow = true;
-    g.add(k);
-  }
-  g.position.set(x, y, z);
-  g.scale.setScalar(s);
-  parent.add(g);
-}
+// 樹的建法已改成登記位置＋InstancedMesh（見上方 addMicroTree、flushInstancedProps）
 
 // Fine-scale miniature house/building with subtle roof, window band & cornice
 function addMiniBuilding(parent, x, y, z, w, h, d, wallCol, roofCol, winMat, rotY = 0, flatRoof = false) {
@@ -422,7 +541,7 @@ function addMiniBuilding(parent, x, y, z, w, h, d, wallCol, roofCol, winMat, rot
 }
 
 // Tiny animated walking citizen (30+ scattered across the island!)
-function addMiniCitizen(parent, cx, y, cz, radius, speed, shirtCol, phase) {
+function addMiniCitizen(parent, cx, y, cz, radius, speed, shirtCol, phase, stayInProc = false) {
   const p = new THREE.Group();
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.12, 6), mat(shirtCol));
   body.position.y = 0.07;
@@ -430,18 +549,14 @@ function addMiniCitizen(parent, cx, y, cz, radius, speed, shirtCol, phase) {
   head.position.y = 0.16;
   p.add(body, head);
   p.userData = { cx, y, cz, radius, speed, phase };
-  parent.add(p);
+  (stayInProc ? parent : propHost(parent)).add(p);
   anim.citizens.push(p);
   return p;
 }
 
 // Tiny streetlamp
 function addMicroLamp(parent, x, y, z) {
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.36, 5), mat(0x524c46));
-  pole.position.set(x, y + 0.18, z);
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), makeGlowMat(0xffe185));
-  bulb.position.set(x, y + 0.38, z);
-  parent.add(pole, bulb);
+  propBucket(parent).lamp.push({ x, y, z, s: 1 });
 }
 
 // Striped waterfront railing segment (signature edge craft!)
@@ -455,6 +570,7 @@ function addWaterfrontTrim(parent, topY, edgeIndex) {
   const len = p1.distanceTo(p2);
   const angle = Math.atan2(p2.z - p1.z, p2.x - p1.x);
 
+  const host = propHost(parent);
   const segs = 5;
   for (let i = 0; i < segs; i++) {
     const t = (i + 0.5) / segs - 0.5;
@@ -464,7 +580,7 @@ function addWaterfrontTrim(parent, topY, edgeIndex) {
     );
     bar.position.set(mid.x + Math.cos(angle) * (t * len), topY + 0.055, mid.z + Math.sin(angle) * (t * len));
     bar.rotation.y = -angle;
-    parent.add(bar);
+    host.add(bar);
   }
 }
 
@@ -558,8 +674,8 @@ function populateDioramaTile(tile, parent, topY) {
     addMicroLamp(parent, -0.65, topY, 0.95);
     addMicroLamp(parent, 0.65, topY, 0.95);
 
-    // Cute 3D Walking Mascot (bigger hat!) + 2 Strolling Citizens
-    const mascot = addMiniCitizen(parent, 0, topY + 0.05, 0.2, 0.72, 0.85, PAL.coral, 0);
+    // Cute 3D Walking Mascot (stayInProc=true: GLB 3D 小管家載入後會取代這個舊版) + 2 Strolling Citizens
+    const mascot = addMiniCitizen(parent, 0, topY + 0.05, 0.2, 0.72, 0.85, PAL.coral, 0, true);
     const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.025, 10), mat(PAL.ochre));
     hat.position.y = 0.21;
     mascot.add(hat);
@@ -835,6 +951,7 @@ function populateDioramaTile(tile, parent, topY) {
 // ⛰️ PILLAR 1: Sweeping Background Mountain Range (陽明山系環抱感!) + 7 Satellite Mini-Islands!
 function buildBackdropMountainsAndSatellites() {
   const mtnGroup = new THREE.Group();
+  mtnGroup.userData.noShadow = true;
 
   // Gentle sweeping northern/western hills enclosing the bay
   const hills = [
@@ -888,6 +1005,8 @@ function buildBackdropMountainsAndSatellites() {
 
   // Islet 1: Twin Wind-Turbine Green Islet (Front Center!)
   const iWind = makeIslet(1.4, 11.4, 2.05, PAL.sageLight);
+  const iWindProc = new THREE.Group();
+  iWind.add(iWindProc);
   [-0.55, 0.55].forEach((wx, idx) => {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, 1.75, 6), mat(PAL.white));
     pole.position.set(wx, 1.15, idx * 0.2 - 0.1);
@@ -901,46 +1020,59 @@ function buildBackdropMountainsAndSatellites() {
       hub.add(blade);
     }
     anim.windmills.push(hub);
-    iWind.add(pole, hub);
+    iWindProc.add(pole, hub);
   });
+  isletRefs.wind = { host: iWind, proc: iWindProc };
 
   // Islet 2: Sandbar & Rocks (Front Left)
   const iSand = makeIslet(-7.4, 10.6, 1.75, PAL.sand);
+  const iSandProc = new THREE.Group();
+  iSand.add(iSandProc);
   [[-0.4, 0.2, 0.28], [0.5, -0.3, 0.22], [0.1, 0.5, 0.18]].forEach(([rx, rz, rr]) => {
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rr, 0), mat(PAL.stone));
     rock.position.set(rx, 0.35, rz);
-    iSand.add(rock);
+    iSandProc.add(rock);
   });
+  isletRefs.sand = { host: iSand, proc: iSandProc };
 
   // Islet 3: Tea Terrace Hill Islet (Mid Left)
   const iTea = makeIslet(-11.4, 5.2, 1.85, PAL.sage);
+  const iTeaProc = new THREE.Group();
+  iTea.add(iTeaProc);
   [0, 1, 2, 3].forEach(lvl => {
     const step = new THREE.Mesh(new THREE.CylinderGeometry(1.4 - lvl * 0.28, 1.5 - lvl * 0.28, 0.22, 12), mat(lvl % 2 === 0 ? PAL.sage : PAL.sageLight));
     step.position.y = 0.38 + lvl * 0.2;
-    iTea.add(step);
+    iTeaProc.add(step);
   });
+  isletRefs.tea = { host: iTea, proc: iTeaProc };
 
   // Islet 4: Beach Umbrellas Islet (Front Right)
   const iBeach = makeIslet(6.2, 8.6, 1.35, PAL.sand);
+  const iBeachProc = new THREE.Group();
+  iBeach.add(iBeachProc);
   [[-0.35, 0.15, PAL.coral], [0.35, -0.1, PAL.ochre], [0.0, 0.45, PAL.teal]].forEach(([ux, uz, uc]) => {
     const p = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.45, 5), mat(PAL.woodDark));
     p.position.set(ux, 0.48, uz);
     const top = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.16, 6), mat(uc));
     top.position.set(ux, 0.72, uz);
-    iBeach.add(p, top);
+    iBeachProc.add(p, top);
   });
+  isletRefs.beach = { host: iBeach, proc: iBeachProc };
 
   // Islet 5: Coastal Striped Lighthouse Islet (Far Right!)
   const iLight = makeIslet(11.6, 5.6, 1.4, PAL.stone);
+  const iLightProc = new THREE.Group();
+  iLight.add(iLightProc);
   for (let i = 0; i < 4; i++) {
     const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.28 - i * 0.03, 0.32 - i * 0.03, 0.42, 10), mat(i % 2 === 0 ? PAL.ivory : PAL.coral));
     seg.position.y = 0.48 + i * 0.42;
-    iLight.add(seg);
+    iLightProc.add(seg);
   }
   const lLantern = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.25, 8), makeGlowMat(0xffe88c));
   lLantern.position.y = 2.18;
   const lCap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.28, 8), mat(PAL.coral));
   lCap.position.y = 2.44;
+  iLightProc.add(lLantern, lCap);
   const beamG = new THREE.Group();
   beamG.position.y = 2.18;
   const beam = new THREE.Mesh(new THREE.ConeGeometry(0.45, 2.8, 10, 1, true), new THREE.MeshBasicMaterial({ color: 0xffe88c, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }));
@@ -948,7 +1080,8 @@ function buildBackdropMountainsAndSatellites() {
   beam.position.x = 1.4;
   beamG.add(beam);
   anim.lighthouseBeam = beamG;
-  iLight.add(lLantern, lCap, beamG);
+  iLight.add(beamG);
+  isletRefs.lighthouse = { host: iLight, proc: iLightProc };
 
   // Islet 6: Quiet Pine Islet (Far Left)
   const iPine = makeIslet(-13.4, -0.8, 1.45, PAL.sageLight);
@@ -970,26 +1103,34 @@ function buildElevatedViaductAndVehicles() {
   const curve = new THREE.CatmullRomCurve3(pts);
   anim.hsrCurve = curve;
 
-  // Slender bridge deck (extruded tube/ribbon style)
+  // Slender bridge deck：44 段橋面＋橋墩各合併成 1 個網格（少 50 幾個 draw call，也沒有接縫）
   const deckPts = curve.getPoints(44);
+  const deckGeos = [];
+  const pierGeos = [];
+  const tmpObj = new THREE.Object3D();
   for (let i = 0; i < deckPts.length - 1; i++) {
     const a = deckPts[i];
     const b = deckPts[i + 1];
     const mid = a.clone().add(b).multiplyScalar(0.5);
     const len = a.distanceTo(b) + 0.04;
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, len), mat(PAL.ivory));
-    seg.position.copy(mid);
-    seg.lookAt(b);
-    seg.castShadow = true;
-    scene.add(seg);
+    tmpObj.position.copy(mid);
+    tmpObj.lookAt(b);
+    tmpObj.updateMatrix();
+    const dg = new THREE.BoxGeometry(0.62, 0.14, len);
+    dg.applyMatrix4(tmpObj.matrix);
+    deckGeos.push(dg);
 
     // Subtle guard rails
     if (i % 5 === 2) {
-      const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, mid.y + 0.4, 6), mat(PAL.concrete));
-      pier.position.set(mid.x, (mid.y - 0.4) / 2, mid.z);
-      scene.add(pier);
+      const pg = new THREE.CylinderGeometry(0.11, 0.14, mid.y + 0.4, 6);
+      pg.translate(mid.x, (mid.y - 0.4) / 2, mid.z);
+      pierGeos.push(pg);
     }
   }
+  const deckMesh = new THREE.Mesh(mergeGeometries(deckGeos, false), mat(PAL.ivory));
+  deckMesh.castShadow = true;
+  scene.add(deckMesh);
+  scene.add(new THREE.Mesh(mergeGeometries(pierGeos, false), mat(PAL.concrete)));
 
   // Sleek 3-car Miniature Taiwan HSR Bullet Train gliding back & forth on the viaduct!
   const train = new THREE.Group();
@@ -1111,23 +1252,83 @@ function buildAtmosphere() {
   fireflies = new THREE.Points(fGeo, new THREE.PointsMaterial({ color: 0xffe680, size: 0.22, transparent: true, opacity: 0.0 }));
   scene.add(fireflies);
 
-  // Calm Nordic Teal Low-Poly Ocean (Zero-CPU GPU Vertex Shader Waves for Smooth Mobile FPS!)
-  const oceanGeo = new THREE.PlaneGeometry(180, 180, 32, 32);
+  // 漸層淺灘＋拍岸浪花＋柔和波光的海面（先預算 128×128 岸線距離貼圖，片段著色只查 1 次貼圖，手機與軟體算圖都極省資源）
+  const oceanGeo = new THREE.PlaneGeometry(180, 180, 40, 40);
   oceanGeo.rotateX(-Math.PI / 2);
-  oceanWaveUniforms = { uWaveTime: { value: 0 } };
+  const shoreList = [];
+  HEX_TILES.forEach((t) => {
+    const p = hexToWorld(t.q, t.r);
+    shoreList.push([p.x, p.z, HEX_R * 0.98]);
+  });
+  [[1.4, 11.4, 2.05], [-7.4, 10.6, 1.75], [-11.4, 5.2, 1.85], [6.2, 8.6, 1.35], [11.6, 5.6, 1.4], [-13.4, -0.8, 1.45]]
+    .forEach(s => shoreList.push(s));
+  const SD_SIZE = 128;
+  const sdData = new Uint8Array(SD_SIZE * SD_SIZE * 4);
+  for (let iy = 0; iy < SD_SIZE; iy++) {
+    const wz = ((iy + 0.5) / SD_SIZE) * 44 - 22;
+    for (let ix = 0; ix < SD_SIZE; ix++) {
+      const wx = ((ix + 0.5) / SD_SIZE) * 44 - 22;
+      let d = 99;
+      for (let k = 0; k < shoreList.length; k++) {
+        const s = shoreList[k];
+        const dist = Math.hypot(wx - s[0], wz - s[1]) - s[2];
+        if (dist < d) d = dist;
+      }
+      const v = Math.round(Math.max(0, Math.min(1, (d + 1.0) / 5.0)) * 255);
+      const idx = (iy * SD_SIZE + ix) * 4;
+      sdData[idx] = sdData[idx + 1] = sdData[idx + 2] = v;
+      sdData[idx + 3] = 255;
+    }
+  }
+  const shoreMap = new THREE.DataTexture(sdData, SD_SIZE, SD_SIZE, THREE.RGBAFormat);
+  shoreMap.minFilter = THREE.LinearFilter;
+  shoreMap.magFilter = THREE.LinearFilter;
+  shoreMap.wrapS = THREE.ClampToEdgeWrapping;
+  shoreMap.wrapT = THREE.ClampToEdgeWrapping;
+  shoreMap.needsUpdate = true;
+
+  oceanWaveUniforms = {
+    uWaveTime: { value: 0 },
+    uFoam: { value: 0.62 },
+    uShoreMap: { value: shoreMap }
+  };
   const oceanMat = new THREE.MeshStandardMaterial({
     color: TIME_PRESETS.day.ocean,
     roughness: 0.38,
     metalness: 0.1,
     flatShading: true
   });
+  oceanMat.envMapIntensity = 0.5;
+  envMats.push(oceanMat);
   oceanMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWaveTime = oceanWaveUniforms.uWaveTime;
-    shader.vertexShader = 'uniform float uWaveTime;\n' + shader.vertexShader;
+    Object.assign(shader.uniforms, oceanWaveUniforms);
+    shader.vertexShader = 'uniform float uWaveTime;\nvarying vec3 vWPos;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
-       transformed.y += sin(position.x * 0.25 + uWaveTime * 1.1) * 0.075 + cos(position.z * 0.25 + uWaveTime * 0.9) * 0.075;`
+       transformed.y += sin(position.x * 0.25 + uWaveTime * 1.1) * 0.075 + cos(position.z * 0.25 + uWaveTime * 0.9) * 0.075
+         + sin(position.x * 0.11 - position.z * 0.17 + uWaveTime * 0.6) * 0.05;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <project_vertex>',
+      `#include <project_vertex>
+       vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+    );
+    shader.fragmentShader = 'uniform float uWaveTime;\nuniform float uFoam;\nuniform sampler2D uShoreMap;\nvarying vec3 vWPos;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+       vec2 suv = clamp((vWPos.xz + 22.0) / 44.0, 0.0, 1.0);
+       float shoreD = texture2D(uShoreMap, suv).r * 5.0 - 1.0;
+       vec3 deepCol = diffuseColor.rgb;
+       vec3 shallowCol = deepCol * vec3(0.9, 1.22, 1.12) + vec3(0.05, 0.11, 0.09);
+       float shallowT = 1.0 - smoothstep(0.0, 2.6, shoreD);
+       diffuseColor.rgb = mix(deepCol, shallowCol, shallowT * 0.85);
+       float surge = sin(uWaveTime * 1.3 + shoreD * 2.6) * 0.5 + 0.5;
+       float foamBand = smoothstep(0.62 + surge * 0.2, 0.05, shoreD) * smoothstep(-0.7, 0.0, shoreD);
+       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.97, 0.99, 0.98), foamBand * uFoam);
+       float sparkle = pow(max(0.0, sin(vWPos.x * 2.9 + uWaveTime * 1.6) * sin(vWPos.z * 2.5 - uWaveTime * 1.2)), 10.0);
+       diffuseColor.rgb += vec3(0.1, 0.12, 0.12) * sparkle * uFoam;`
     );
   };
   oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
@@ -1186,7 +1387,10 @@ function buildHexIsland() {
     group.position.set(pos.x, 0, pos.z);
     group.userData = { tile };
 
-    populateDioramaTile(tile, group, topY);
+    const proc = new THREE.Group();          // 程式拼出的舊版建築（GLB 精雕版載入成功時會隱藏）
+    proc.userData.instHost = group;          // 樹與路燈仍用 InstancedMesh 掛在格子上，跟著格子一起浮起
+    group.add(proc);
+    populateDioramaTile(tile, proc, topY);
 
     let labelSprite = null;
     let unplayedHalo = null;
@@ -1233,6 +1437,8 @@ function buildHexIsland() {
     tileEntries.push({
       tile,
       group,
+      procGroup: proc,
+      topY,
       baseY: 0,
       pulseY: 0,
       stars: 0,
@@ -1313,6 +1519,8 @@ function pulseBooth(boothId, isCorrect = true) {
 function setTimeOfDay(key) {
   const p = TIME_PRESETS[key];
   if (!p || !scene) return;
+  currentTimeKey = key;
+  currentNight = p.nightFactor;
   skyMat.uniforms.topColor.value.setHex(p.skyTop);
   skyMat.uniforms.midColor.value.setHex(p.skyMid);
   skyMat.uniforms.botColor.value.setHex(p.skyBot);
@@ -1327,11 +1535,21 @@ function setTimeOfDay(key) {
   hemiLight.intensity = p.hemiIntensity;
 
   oceanMesh.material.color.setHex(p.ocean);
+  if (oceanWaveUniforms && oceanWaveUniforms.uFoam) oceanWaveUniforms.uFoam.value = p.foam ?? 0.5;
   starField.material.opacity = p.nightFactor > 0.5 ? (p.nightFactor - 0.35) * 1.4 : 0;
   fireflies.material.opacity = p.nightFactor > 0.5 ? 0.85 : 0;
 
   glowingWindows.forEach(m => { m.emissiveIntensity = 0.06 + p.nightFactor * 1.75; });
   lanternMats.forEach(m => { m.emissiveIntensity = 0.30 + p.nightFactor * 1.85; });
+
+  // 環境柔光：白天讓黏土與金屬更立體，夜景降低避免洗掉窗燈
+  const envK = 1 - p.nightFactor * 0.68;
+  envMats.forEach(m => {
+    const base = (m.metalness > 0.2 || (m.emissive && m.emissive.getHex() > 0 && m.emissiveIntensity > 0)) ? ENV_SHINY : ENV_CLAY;
+    m.envMapIntensity = (m === oceanMesh.material ? 0.5 : base) * envK;
+  });
+  // 燈籠與地標窗燈的柔光暈（只有天色轉暗才出現）
+  glowSprites.forEach(s => { s.material.opacity = Math.min(0.85, Math.max(0, (p.nightFactor - 0.25) * 1.15)); s.visible = s.material.opacity > 0.02; });
 }
 
 function disposeObject(obj) {
@@ -1437,6 +1655,7 @@ function setActiveStop(id) {
   const prev = activeStopId;
   activeStopId = id || null;
   if (prev === activeStopId) return;
+  mascotGoTo(activeStopId);
   tileEntries.forEach(e => {
     if (e.tile.kind !== 'fund') return;
     if (e.tile.id !== prev && e.tile.id !== activeStopId) return;
@@ -1494,6 +1713,8 @@ function flyToEntry(entry, onArrive, distScale = 1) {
   const dir = new THREE.Vector3(p.x, 0, p.z);
   if (dir.length() < 0.5) dir.set(0.35, 0, 1);
   dir.normalize();
+  // 北排地標（幹部、重大疾病、防癌、摩天輪等）鏡頭維持在南側正面，不退進後方山坡裡
+  if (dir.z < 0.55) { dir.z = 0.55; dir.normalize(); }
   const k = Math.max(0.6, Math.min(3, distScale || 1));
   flyTarget = {
     camEnd: new THREE.Vector3(p.x + dir.x * 7.8 * k, p.y + 8.2 * k, p.z + (dir.z * 7.8 + 4.5) * k),
@@ -1531,11 +1752,25 @@ function zoomCamera(factor) {
   controls.update();
 }
 
+function isCanvasOccluded() {
+  const fullIds = ['laifu-gate', 'modal-intro-video', 'modal-handbook', 'modal-passport', 'modal-route-card', 'modal-result'];
+  for (let i = 0; i < fullIds.length; i++) {
+    const el = document.getElementById(fullIds[i]);
+    if (el && !el.classList.contains('hidden')) return true;
+  }
+  const dr = document.getElementById('side-drawer');
+  if (dr && !dr.classList.contains('hidden') && window.innerWidth <= 820 && (!dr.classList.contains('tour-sheet') || dr.classList.contains('tour-sheet-full'))) {
+    return true;
+  }
+  return false;
+}
+
 function animate(nowMs) {
   requestAnimationFrame(animate);
-  if (!isRunning) return;
+  if (!isRunning || document.hidden) return;
   const dt = lastFrameMs ? Math.min(0.05, (nowMs - lastFrameMs) * 0.001) : 0.016;
   lastFrameMs = nowMs;
+  if (isCanvasOccluded()) return;
   if (!animPaused) simTime += dt;
   const t = simTime;
 
@@ -1587,21 +1822,25 @@ function animate(nowMs) {
 
   // Taiwan HSR bullet train gliding smoothly across the sweeping elevated viaduct!
   if (anim.hsrTrain && anim.hsrCurve) {
-    const u = (Math.sin(t * 0.35) + 1) * 0.5;
+    const u = 0.07 + (Math.sin(t * 0.35) + 1) * 0.43;
     const p = anim.hsrCurve.getPointAt(u);
-    const pAhead = anim.hsrCurve.getPointAt(Math.min(1, u + 0.01));
-    anim.hsrTrain.position.copy(p);
-    anim.hsrTrain.lookAt(pAhead);
+    const tan = anim.hsrCurve.getTangentAt(u);
+    const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+    anim.hsrTrain.position.copy(p).addScaledVector(side, -0.12);
+    anim.hsrTrain.position.y += anim.hsrOffsetY || 0;
+    anim.hsrTrain.lookAt(anim.hsrTrain.position.clone().add(tan));
   }
-  // Tiny colorful vehicles on viaduct
+  // Tiny colorful vehicles on opposite lane of viaduct
   anim.roadCars.forEach(rc => {
     if (!anim.hsrCurve) return;
     if (!animPaused) rc.t = (rc.t + dt * rc.speed) % 1;
-    const u = 1 - rc.t;
+    const u = 0.96 - rc.t * 0.92;
     const p = anim.hsrCurve.getPointAt(u);
-    const pNext = anim.hsrCurve.getPointAt(Math.max(0, u - 0.01));
-    rc.mesh.position.set(p.x, p.y + 0.14, p.z + 0.14);
-    rc.mesh.lookAt(pNext.x, pNext.y + 0.14, pNext.z + 0.14);
+    const tan = anim.hsrCurve.getTangentAt(u);
+    const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+    rc.mesh.position.copy(p).addScaledVector(side, 0.19);
+    rc.mesh.position.y = p.y + (rc.offsetY ?? 0.14);
+    rc.mesh.lookAt(rc.mesh.position.clone().sub(tan));
   });
 
   // Sailboats & ferries gliding around the bay
@@ -1684,6 +1923,8 @@ function animate(nowMs) {
   });
 
   // 導覽抽屜打開／關閉時，鏡頭畫面平滑偏移
+  updateMascot(dt, t);
+  updatePetals(t);
   const dxo = viewOffsetTarget.x - viewOffsetCur.x;
   const dyo = viewOffsetTarget.y - viewOffsetCur.y;
   if (Math.abs(dxo) > 0.3 || Math.abs(dyo) > 0.3) {
@@ -1710,6 +1951,390 @@ function animate(nowMs) {
   renderer.render(scene, camera);
 }
 
+/* ==========================================================================
+   Blender 精雕地標（GLB）載入、夜景柔光暈、防癌站櫻花瓣、3D 小管家陪逛
+   ========================================================================== */
+let glowTexture = null;
+function getGlowTexture() {
+  if (glowTexture) return glowTexture;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,236,170,1)');
+  g.addColorStop(0.35, 'rgba(255,214,120,0.55)');
+  g.addColorStop(1, 'rgba(255,200,100,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  glowTexture = new THREE.CanvasTexture(c);
+  glowTexture.colorSpace = THREE.SRGBColorSpace;
+  return glowTexture;
+}
+
+function addGlowSprite(parent, pos, size) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: getGlowTexture(), color: 0xffd27a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0
+  }));
+  sp.position.copy(pos);
+  sp.scale.set(size, size, 1);
+  sp.renderOrder = 8;
+  sp.visible = false;
+  parent.add(sp);
+  glowSprites.push(sp);
+}
+
+// 防癌站：緩緩飄落的櫻花瓣（24 片 InstancedMesh）
+function buildPetals() {
+  const entry = tileEntries.find(e => e.tile.id === 'cancer');
+  if (!entry) return;
+  const geo = new THREE.CircleGeometry(0.05, 5);
+  geo.scale(1, 0.7, 1);
+  const m = new THREE.MeshBasicMaterial({ color: PAL.sakuraLight, side: THREE.DoubleSide, transparent: true, opacity: 0.92 });
+  const im = new THREE.InstancedMesh(geo, m, 24);
+  const data = [];
+  for (let i = 0; i < 24; i++) {
+    data.push({
+      x: -1.25 + ((i * 0.6180339) % 1) * 2.2,
+      z: -0.95 + ((i * 0.7548776) % 1) * 1.9,
+      period: 8 + (i % 5) * 1.7,
+      phase: (i * 1.37) % 8,
+      sway: 0.12 + (i % 3) * 0.06,
+      spin: 1.2 + (i % 4) * 0.5
+    });
+  }
+  entry.group.add(im);
+  petals = { im, data, topY: entry.topY, m4: new THREE.Matrix4(), q: new THREE.Quaternion(), e: new THREE.Euler(), v: new THREE.Vector3(), s: new THREE.Vector3(1, 1, 1) };
+}
+
+function updatePetals(t) {
+  if (!petals) return;
+  const { im, data, topY, m4, q, e, v, s } = petals;
+  data.forEach((d, i) => {
+    const u = ((t + d.phase) % d.period) / d.period;
+    v.set(d.x + Math.sin(t * 0.7 + i) * d.sway + u * 0.35, topY + 2.0 - u * 1.9, d.z + Math.cos(t * 0.6 + i * 1.7) * d.sway);
+    e.set(t * d.spin + i, t * d.spin * 0.7, i);
+    q.setFromEuler(e);
+    const fade = Math.min(1, u * 8, (1 - u) * 8);
+    s.setScalar(Math.max(0.01, fade));
+    m4.compose(v, q, s);
+    im.setMatrixAt(i, m4);
+  });
+  im.instanceMatrix.needsUpdate = true;
+}
+
+// ---------- 3D 小管家 ----------
+const mascotState = { entry: null, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1, dur: 1, arc: 0, moving: false, waveUntil: 0, yaw: 0, pendingId: null, offset: new THREE.Vector3() };
+
+function mascotEntryFor(id) {
+  return tileEntries.find(e => e.tile.id === id && (e.tile.kind === 'fund' || e.tile.kind === 'hub')) || tileEntries.find(e => e.tile.id === 'hub');
+}
+
+function mascotGoal(entry) {
+  const o = entry.tile.id === 'hub' ? { x: 0.4, z: 1.05 } : { x: 0.1, z: 1.05 };
+  return new THREE.Vector3(entry.worldPos.x + o.x, entry.topY + entry.group.position.y, entry.worldPos.z + o.z);
+}
+
+function mascotGoTo(id) {
+  const m = glbState.mascot;
+  if (!m) { mascotState.pendingId = id || 'hub'; return; }
+  const entry = mascotEntryFor(id || 'hub');
+  if (!entry || entry === mascotState.entry) return;
+  mascotState.from.copy(m.position);
+  mascotState.entry = entry;
+  mascotState.to.copy(mascotGoal(entry));
+  const dist = Math.hypot(mascotState.to.x - m.position.x, mascotState.to.z - m.position.z);
+  mascotState.dur = Math.max(0.7, dist / 2.7);
+  mascotState.arc = Math.min(1.1, 0.25 + dist * 0.09);
+  mascotState.t = 0;
+  mascotState.moving = true;
+  mascotState.waveUntil = 0;
+}
+
+function angleLerp(a, b, k) {
+  let d = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return a + d * k;
+}
+
+function updateMascot(dt, t) {
+  const m = glbState.mascot;
+  if (!m) return;
+  const S = mascotState;
+  const arm = glbState.mascotArm;
+  if (S.moving && S.entry) {
+    S.to.copy(mascotGoal(S.entry));
+    S.t += dt / S.dur;
+    const u = Math.min(1, S.t);
+    const k = u * u * (3 - 2 * u);
+    m.position.x = S.from.x + (S.to.x - S.from.x) * k;
+    m.position.z = S.from.z + (S.to.z - S.from.z) * k;
+    const hop = Math.abs(Math.sin(t * 10)) * 0.06 * Math.sin(Math.PI * u);
+    m.position.y = S.from.y + (S.to.y - S.from.y) * k + Math.sin(Math.PI * u) * S.arc + hop;
+    const dx = S.to.x - S.from.x, dz = S.to.z - S.from.z;
+    if (Math.hypot(dx, dz) > 0.05) S.yaw = angleLerp(S.yaw, Math.atan2(dx, dz), 0.2);
+    if (u >= 1) { S.moving = false; S.waveUntil = t + 2.6; }
+  } else if (S.entry) {
+    const gy = S.entry.topY + S.entry.group.position.y;
+    m.position.y += (gy - m.position.y) * 0.2;
+    const tx = camera ? camera.position.x - m.position.x : 0;
+    const tz = camera ? camera.position.z - m.position.z : 1;
+    S.yaw = angleLerp(S.yaw, Math.atan2(tx, tz), 0.06);
+    m.position.y += Math.sin(t * 3.2) * 0.003;
+  }
+  m.rotation.y = S.yaw;
+  if (arm) {
+    const waving = !S.moving && t < S.waveUntil;
+    const target = waving ? -2.45 + Math.sin(t * 9) * 0.38 : (S.moving ? -0.55 + Math.sin(t * 10) * 0.35 : -0.12);
+    arm.rotation.z += (target - arm.rotation.z) * 0.25;
+  }
+}
+
+function tintClone(proto, fromName, hex) {
+  const cl = proto.clone(true);
+  if (!hex) return cl;
+  cl.traverse((o) => {
+    if (o.isMesh && o.material && (o.material.name || '').indexOf(fromName) === 0) {
+      const m = o.material.clone();
+      m.color.setHex(hex);
+      envMats.push(m);
+      o.material = m;
+    }
+  });
+  return cl;
+}
+
+function onGlbLoaded(gltf) {
+  const root = gltf.scene;
+  const seen = new Set();
+  const NO_CAST = /^(Mat_Window|Mat_Lantern|Mat_WaterPool|Mat_Gold|Mat_Blush|Mat_HsrOrange|Mat_HsrNavy)/;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    const mName = (ms[0] && ms[0].name) || '';
+    const isFarOrSmall = /^(islet_|anim_boat_|anim_road_car|anim_plane|prop_windmill)/.test(o.name || '');
+    o.castShadow = !isFarOrSmall && !NO_CAST.test(mName);
+    o.receiveShadow = !isFarOrSmall;
+    ms.forEach((m) => {
+      if (seen.has(m)) return;
+      seen.add(m);
+      m.flatShading = false;
+      if (envTexture) m.envMap = envTexture;
+      m.envMapIntensity = (m.metalness || 0) > 0.2 ? ENV_SHINY : ENV_CLAY;
+      const nm = m.name || '';
+      if (nm.indexOf('Mat_Window') === 0) { glowingWindows.push(m); m.envMapIntensity = ENV_SHINY; }
+      if (nm.indexOf('Mat_Lantern') === 0) lanternMats.push(m);
+      envMats.push(m);
+    });
+  });
+
+  // 1) 全島 19 格地標：換上 Blender 精雕版，舊的程式版隱藏
+  const glbOrbs = [];
+  tileEntries.forEach((entry) => {
+    const id = entry.tile.id;
+    const node = root.getObjectByName('tile_' + id);
+    if (!node) return;
+    entry.group.add(node);
+    node.position.set(0, entry.topY, 0);
+    if (entry.procGroup) entry.procGroup.visible = false;
+    entry.glbNode = node;
+    node.traverse((o) => {
+      if (o.name && o.name.indexOf('glow_') === 0 && o.name !== 'glow_hub_1' && o.name !== 'glow_hub_2') {
+        addGlowSprite(node, o.position, o.name === 'glow_hub_0' ? 0.8 : 0.48);
+      }
+    });
+    if (id === 'game1') {
+      const st = node.getObjectByName('anim_stamp');
+      if (st) { st.userData = { baseY: st.position.y }; anim.stamp = st; }
+    } else if (id === 'game2') {
+      const cr = node.getObjectByName('anim_cross');
+      if (cr) anim.cross = cr;
+    } else if (id === 'game3') {
+      const gl = node.getObjectByName('anim_glass');
+      if (gl) anim.glass = gl;
+    } else if (id === 'game4') {
+      const wheel = node.getObjectByName('anim_wheel');
+      const gons = [];
+      for (let i = 0; i < 8; i++) { const g = node.getObjectByName('anim_gondola_' + i); if (g) gons.push(g); }
+      if (wheel && gons.length === 8) { anim.wheel = wheel; anim.gondolas = gons; }
+    } else if (id === 'senior') {
+      anim.steamPuffs.forEach((p, idx) => {
+        entry.group.add(p);
+        p.position.x = 0.58 + (idx - 1) * 0.14;
+        p.position.z = 0.45;
+      });
+    } else if (id === 'lp') {
+      const o = node.getObjectByName('anim_orb_lp');
+      if (o) { o.userData = { baseY: o.position.y, phase: 0 }; glbOrbs.push(o); }
+    } else if (id === 'ls') {
+      for (let i = 0; i < 3; i++) {
+        const o = node.getObjectByName('anim_orb_ls_' + i);
+        if (o) { o.userData = { baseY: o.position.y, phase: i * 2 }; glbOrbs.push(o); }
+      }
+    } else if (id === 'ci') {
+      const o = node.getObjectByName('anim_orb_ci');
+      if (o) { o.userData = { baseY: o.position.y, phase: 0.9 }; glbOrbs.push(o); }
+    }
+  });
+  if (glbOrbs.length) anim.coinOrbs = glbOrbs;
+
+  // 2) 衛星離島精雕（燈塔、風車、茶園、陽傘海灘、沙洲礁岩）
+  [['lighthouse', 'islet_lighthouse'], ['tea', 'islet_tea'], ['beach', 'islet_beach'], ['sand', 'islet_sand']].forEach(([key, name]) => {
+    const ref = isletRefs[key];
+    const node = root.getObjectByName(name);
+    if (!ref || !node) return;
+    ref.proc.visible = false;
+    node.position.y = 0.30;
+    ref.host.add(node);
+    node.traverse((o) => {
+      if (o.name && o.name.indexOf('glow_') === 0) addGlowSprite(node, o.position, 0.85);
+    });
+    if (key === 'lighthouse' && anim.lighthouseBeam) anim.lighthouseBeam.position.y = 2.17;
+  });
+  const wmPole = root.getObjectByName('prop_windmill_pole');
+  const wmBlades = root.getObjectByName('anim_windmill_blades');
+  if (isletRefs.wind && wmPole && wmBlades) {
+    isletRefs.wind.proc.visible = false;
+    anim.windmills = [];
+    [-0.55, 0.55].forEach((wx, idx) => {
+      const pole = wmPole.clone(true);
+      pole.position.set(wx, 0.30, idx * 0.2 - 0.1);
+      const blades = wmBlades.clone(true);
+      blades.position.set(wx, 2.14, idx * 0.2 - 0.04);
+      isletRefs.wind.host.add(pole, blades);
+      anim.windmills.push(blades);
+    });
+  }
+
+  // 3) 動態載具：雙車頭高鐵 700T、迷你巴士、帆船與渡輪、小飛機、全通關熱氣球
+  const train = root.getObjectByName('anim_hsr_train');
+  if (train) {
+    if (anim.hsrTrain) scene.remove(anim.hsrTrain);
+    scene.add(train);
+    anim.hsrTrain = train;
+    anim.hsrOffsetY = 0.07;
+  }
+  const carProto = root.getObjectByName('anim_road_car');
+  if (carProto && anim.roadCars.length) {
+    const carCols = [null, PAL.teal, PAL.ochre];
+    anim.roadCars.forEach((rc, i) => {
+      scene.remove(rc.mesh);
+      const c = tintClone(carProto, 'Mat_Coral', carCols[i % carCols.length]);
+      scene.add(c);
+      rc.mesh = c;
+      rc.offsetY = 0.07;
+    });
+  }
+  const sailProto = root.getObjectByName('anim_boat_sail');
+  const ferryProto = root.getObjectByName('anim_boat_ferry');
+  if (sailProto && ferryProto && anim.boats.length) {
+    anim.boats.forEach((b) => {
+      while (b.children.length) b.remove(b.children[0]);
+      const cfg = b.userData || {};
+      const m = cfg.sail
+        ? tintClone(sailProto, 'Mat_Coral', cfg.col === PAL.coral ? null : cfg.col)
+        : tintClone(ferryProto, 'Mat_Teal', cfg.col === PAL.teal ? null : cfg.col);
+      b.add(m);
+    });
+  }
+  const planeProto = root.getObjectByName('anim_plane');
+  if (planeProto) {
+    if (anim.plane) scene.remove(anim.plane);
+    scene.add(planeProto);
+    anim.plane = planeProto;
+  }
+  const balProto = root.getObjectByName('anim_balloon');
+  if (balProto && balloons.length) {
+    balloons.forEach((g, idx) => {
+      while (g.children.length) g.remove(g.children[0]);
+      g.add(tintClone(balProto, 'Mat_Coral', idx === 1 ? PAL.teal : null));
+    });
+  }
+
+  // 4) 樹與路燈改用精雕版
+  ['prop_tree_round', 'prop_tree_pine', 'prop_tree_sakura', 'prop_lamp'].forEach((n) => {
+    const node = root.getObjectByName(n);
+    if (node) glbState.props[n] = node;
+  });
+  swapInstancesToGlb();
+
+  // 5) 3D 小管家
+  const mascot = root.getObjectByName('anim_mascot');
+  if (mascot) {
+    scene.add(mascot);
+    glbState.mascot = mascot;
+    glbState.mascotArm = mascot.getObjectByName('anim_mascot_arm');
+    const hubEntry = tileEntries.find(e => e.tile.id === 'hub');
+    const startId = mascotState.pendingId || activeStopId || 'hub';
+    const entry = mascotEntryFor(startId) || hubEntry;
+    mascotState.entry = entry;
+    const g = mascotGoal(entry);
+    mascot.position.copy(g);
+    mascotState.yaw = 0;
+    mascotState.waveUntil = 0;
+  }
+
+  glbState.loaded = true;
+  setTimeOfDay(currentTimeKey);
+}
+
+function ensureEnvTexture(RoomEnvironment) {
+  if (envTexture || !renderer || !RoomEnvironment) return;
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+  } catch (err) {
+    console.warn('環境柔光建立失敗，沿用原本光線：', err);
+  }
+}
+
+function whenIntroClosed(fn) {
+  const modal = document.getElementById('modal-intro-video');
+  if (!modal || modal.classList.contains('hidden')) { fn(); return; }
+  const obs = new MutationObserver(() => {
+    if (modal.classList.contains('hidden')) {
+      obs.disconnect();
+      fn();
+    }
+  });
+  obs.observe(modal, { attributes: true, attributeFilter: ['class'] });
+}
+
+function loadGlbModel() {
+  const am = window.ASSETS_MANIFEST;
+  const ready = (am && am.detected && am.detected.model3d)
+    ? Promise.resolve(true)
+    : (am && am.scanAll ? am.scanAll().then(d => Boolean(d && d.model3d)).catch(() => false) : Promise.resolve(false));
+  ready.then((ok) => {
+    if (!ok) return;
+    const url = (am && am.model3d) || GLB_URL_DEFAULT;
+    // 等開場短片關掉後再動態載入 GLTFLoader／DRACOLoader／RoomEnvironment 並解碼，不搶片頭播放資源
+    setTimeout(() => whenIntroClosed(() => {
+      Promise.all([
+        import('three/addons/loaders/GLTFLoader.js'),
+        import('three/addons/loaders/DRACOLoader.js'),
+        import('three/addons/environments/RoomEnvironment.js')
+      ]).then(([{ GLTFLoader }, { DRACOLoader }, { RoomEnvironment }]) => {
+        ensureEnvTexture(RoomEnvironment);
+        const draco = new DRACOLoader();
+        draco.setDecoderPath(DRACO_PATH);
+        draco.setWorkerLimit(1);
+        const loader = new GLTFLoader();
+        loader.setDRACOLoader(draco);
+        loader.load(url, (gltf) => {
+          try { onGlbLoaded(gltf); } catch (err) { glbState.failed = true; console.warn('GLB 掛載失敗，沿用程式版小島：', err); }
+          draco.dispose();
+        }, undefined, (err) => {
+          glbState.failed = true;
+          console.warn('GLB 載入失敗，沿用程式版小島：', err);
+        });
+      }).catch((err) => {
+        glbState.failed = true;
+        console.warn('3D 載入器取得失敗，沿用程式版小島：', err);
+      });
+    }), 80);
+  });
+}
+
 function init3D() {
   const canvas = document.getElementById('island-3d-canvas');
   if (!canvas) return;
@@ -1720,7 +2345,8 @@ function init3D() {
 
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const mob = window.innerWidth < 768;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, mob ? 1.5 : 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1774,7 +2400,10 @@ function init3D() {
   buildBackdropMountainsAndSatellites();
   buildHexIsland();
   buildElevatedViaductAndVehicles();
+  flushInstancedProps();
+  buildPetals();
   setTimeOfDay('day');
+  loadGlbModel();
 
   // Raycast Interaction
   const tooltip = document.getElementById('island-3d-tooltip');
@@ -1899,7 +2528,17 @@ window.ISLAND_3D = {
   syncTour,
   setActiveStop,
   setTourLinks,
-  setViewInset
+  setViewInset,
+  // 給自動測試用：畫面負擔與 GLB 狀態
+  info: () => ({
+    calls: renderer ? renderer.info.render.calls : 0,
+    triangles: renderer ? renderer.info.render.triangles : 0,
+    glbLoaded: glbState.loaded,
+    glbFailed: glbState.failed,
+    mascotAt: glbState.mascot ? glbState.mascot.position.toArray() : null,
+    mascotMoving: mascotState.moving
+  }),
+  setTimeOfDayKey: setTimeOfDay
 };
 
 window.addEventListener('DOMContentLoaded', init3D);

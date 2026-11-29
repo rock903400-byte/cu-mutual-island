@@ -1,8 +1,8 @@
 # 專案記憶與開發規範：《儲互社互助島》（cu-mutual-island）
 
-> 最後更新：2026-11-24（Asia/Taipei；線上是 v16 導覽版，含 2026-11-23 內容更新、站卡長輩友善改版、每站語音導覽（Gemini 台灣腔女聲）、進島前先加來福好友；2026-11-24 開場短片換成 Google Flow 重新生成的新片（原片後段高鐵一台變兩台），已部署）  
+> 最後更新：2026-11-29（Asia/Taipei；已部署 2026-11-29 Blender 5.3 + Three.js 全島 19 格與 6 座衛星離島混合升級版：手作建築微縮＋黏土溫潤感、`mutual_island.glb` 505.1 KB Draco 壓縮與頂點 AO、3D 草帽彩旗小管家跨格陪逛、漸層浪花海面、防癌櫻花瓣、夜景全島路燈與石燈籠柔光暈、北排正面取景）  
 > 線上網址（Cloudflare Workers Static Assets）：`https://cu-mutual-island.rock903400.workers.dev`  
-> 最新 Cloudflare 部署版本：`65578741-322e-4081-826f-ab38afca622b`（2026-11-24，開場短片換成 Google Flow 重新生成的版本）；前一版 `23cb3983-ba76-4f97-a91b-2c196bfc8951`（2026-11-23，分享連結與戰績卡／路線卡 QR 改成互助島 LINE 入口）；同日稍早的 `d778f10a-f8d2-4177-b53a-5e1ce6d5594a` 是進島前先加來福好友，再早的 `51c4db91-7c8a-42d0-9f9e-45dbd233fdf3` 是每站語音導覽（Gemini 女聲 `Sulafat`＋聊天說法），再早的 `492f81e1-17dd-4546-b788-7d587ab7efe5` 是站卡分「第一眼＋看更多」、19 個長句拆短，再早的 `0c59a9ca-dbd1-4074-98c7-39af72bfbcd5` 是幹部路線 3 站，更早的 `9743828e-a03e-4153-8f0e-e5798292808c` 是 4 項確認的內容更新；`115c79c2-77e9-4afe-ba1c-06233d1113bf` 是 2026-11-22 的 v16 首版；v15 為 `6ea2ae8a-182a-4f00-b572-5591feba7cfa`）  
+> 最新 Cloudflare 部署版本：`bcc5ed4d-9ccd-498d-ba17-2fd114088625`（2026-11-29，Blender 5.3 + Three.js 全島 19 格與 6 座衛星離島混合升級）；前一版 `65578741-322e-4081-826f-ab38afca622b`（2026-11-24，開場短片換成 Google Flow 重新生成的版本）；再前 `23cb3983-ba76-4f97-a91b-2c196bfc8951`（2026-11-23，分享連結與戰績卡／路線卡 QR 改成互助島 LINE 入口）；同日稍早的 `d778f10a-f8d2-4177-b53a-5e1ce6d5594a` 是進島前先加來福好友，再早的 `51c4db91-7c8a-42d0-9f9e-45dbd233fdf3` 是每站語音導覽（Gemini 女聲 `Sulafat`＋聊天說法），再早的 `492f81e1-17dd-4546-b788-7d587ab7efe5` 是站卡分「第一眼＋看更多」、19 個長句拆短，再早的 `0c59a9ca-dbd1-4074-98c7-39af72bfbcd5` 是幹部路線 3 站，更早的 `9743828e-a03e-4153-8f0e-e5798292808c` 是 4 項確認的內容更新；`115c79c2-77e9-4afe-ba1c-06233d1113bf` 是 2026-11-22 的 v16 首版；v15 為 `6ea2ae8a-182a-4f00-b572-5591feba7cfa`）  
 > GitHub 公開儲存庫：`https://github.com/rock903400-byte/cu-mutual-island`（主分支：`main`）  
 > 本檔目的：保存本專案的架構設計、8 大互助基金資料原則、多媒體資產規格、雙難度與手機長輩體驗規格、歷史踩坑修復紀錄與部署檢核流程，供後續 AI 助手（Antigravity / Gemini / Claude / Codex）直接接續維護，不需重複摸索或破壞既有體驗。
 
@@ -70,6 +70,8 @@
    - 使用者說「上線」＝照 §5 部署到 Cloudflare **並**推上 GitHub；部署、推送、花錢（Gemini 語音每次呼叫都要錢）、動 LINE Developers 設定之前，要先講清楚並拿到同意。
    - 給使用者選的東西（例如聲音），做成可以點來比較的本機網頁（放暫存資料夾、附完整路徑），建議的選項排第一。
    - 手機 LINE 實機的流程（登入授權、加好友、播放聲音）AI 測不到，要明講「未驗證」，請使用者用手機試。
+   - **AI 生成的影片、圖片有怪畫面時，使用者要重新生成，不要剪短**（2026-11-24：開場短片高鐵一台變兩台，先剪成 5 秒，使用者說要用 Google Flow 重新生成，接著說「直接幫我操作」）。做法：先講要用多少 Flow 點數，由 Claude 用 Chrome 擴充功能在使用者的 Flow 帳號生成；一次做幾支（這次 4 支、68 點），逐格檢查（§4 第 23 點），沒問題的做成比較頁讓使用者挑，建議的排第一，有瑕疵的不放進比較頁、在說明裡交代為什麼淘汰。
+   - 推上公開的 GitHub：使用者說了「推上 GitHub」，照使用者的全域規則還是要用一句白話確認一次（公開、任何人都看得到、這次會推哪些東西、已確認沒有個資）；使用者同意後，照「先部署、正式站測過、再推」的順序做完。
 
 ---
 
@@ -99,7 +101,7 @@
 
 ## 3. 檔案結構與關鍵模組版本
 
-### 公開部署檔案（v16 新增 `js/data/tour_content.js`、`js/tour/tour.js`；資源快取版號 `?v=16`，2026-11-24 時：`tour_content.js` 為 `?v=20`、`styles.css` 為 `?v=19`、`tour.js`／`share_card.js`／`assets_manifest.js` 為 `?v=18`、`game_content.js`／`handbook.js`／`sound.js`／`app.js` 為 `?v=17`、`laifu_gate.js` 為 `?v=1`，其餘 `?v=16`；以 `index.html` 為準）
+### 公開部署檔案（v16 新增 `js/data/tour_content.js`、`js/tour/tour.js`；2026-11-29 Blender 混合升級後：`tour_content.js`、`assets_manifest.js` 為 `?v=20`、`styles.css` 為 `?v=19`、`tour.js`／`share_card.js`／`island3d.js` 為 `?v=18`、`game_content.js`／`handbook.js`／`sound.js`／`app.js` 為 `?v=17`、`laifu_gate.js` 為 `?v=1`、`mutual_island.glb` 為 `?v=2`，其餘 `?v=16`；以 `index.html` 為準）
 
 - `index.html`：主頁面；開場 Veo 短片預設有聲（被擋改靜音＋`#btn-intro-unmute`）；極簡頂部單排 HUD（品牌＋`☀️ 島景`＋音量，桌機難度鈕已移除）；底部「🧭 導覽｜🔍 查基金｜🎮 挑戰區｜小管家」；新手引導泡泡（沒逛過才出現）；身分路線按鈕；460px 側／底抽屜（`#drawer-explore` 底部有 `#tour-bottom-bar`、標題列有 ⤢ 展開鈕）；圖鑑、護照戰績卡、路線卡 `#modal-route-card`、結算彈窗。
 - `css/styles.css`（`?v=19`；檔尾加「來福好友守門」區塊 `.laifu-gate`、`.laifu-card`、LINE 綠 `.laifu-btn`）：v15 全部樣式＋檔尾「v16 互助島導覽」區塊（半高抽屜、站卡大字、身分按鈕、計畫表、關鍵字按鈕、搜尋結果、上一站／下一站列、開聲音按鈕）＋「長輩友善」區塊（`.tour-fold` 可點開區塊、`.tour-more` 看更多、`.tour-sub` 小條列、`.tour-hit` 查基金標黃）＋最後的「每站語音導覽」區塊（`.tour-voice-btn`、播放中的 `.tour-voice-bars` 跳動條，`prefers-reduced-motion` 時不動）。
@@ -108,7 +110,7 @@
   - `funds_data.js`（`?v=16`）：8 大互助基金條款整理（圖鑑與站卡「完整條款」用；v16 補上幹部 A1 手術津貼 2,500）。
   - `game_content.js`（`?v=17`；v16 校正第 4 攤理賠算式等錯誤，見 §4 第 18 點）：擴充題庫（第 1 攤 24 題、第 2 攤 14 題附 3 項診斷矩陣、第 3 攤 10 經典題附紅旗線索＋`buildDynamicDetectiveCases()` 動態隨機試算、第 4 攤 7 階段雙風險事件與跨齡保單延續條件、第 5 攤 11 題＋`buildDynamicCounterQuestions()` 25 號櫃檯實戰）＋ `easyHints` / `getEasyHint()` 長輩白話提示庫。
 - `js/core/`：
-  - `assets_manifest.js`（`?v=18`）：讀取 `assets/manifest.json?v=15`（共 28 個音檔槽位，含 10 句媠聲台語彩蛋、8 站語音導覽 `stop_<站>`；日夜配樂為 `?v=3`，語音導覽為 `?v=1`，開場短片為 `?v=2`）。
+  - `assets_manifest.js`（`?v=20`）：讀取 `assets/manifest.json?v=16`（含 `model3d: 'assets/models/mutual_island.glb?v=2'` 與 28 個音檔槽位，含 10 句媠聲台語彩蛋、8 站語音導覽 `stop_<站>`；日夜配樂為 `?v=3`，語音導覽為 `?v=1`，開場短片為 `?v=2`）。
   - `sound.js`（`?v=17`）：Web Audio 音效（含 `whoosh`、`clueFound`、`spinTick`、`confetti`）＋ 日夜配樂平滑交叉淡入淡出（`fadingOutAudios`）＋ 智慧語音閃避 ＋ `playReaction()` 多口氣輪播避免重複聽膩 ＋ **LINE WebView／行動裝置背景切離生命週期防護**（監聽 `visibilitychange`、`pagehide`、`beforeunload`、`blur`、`focus`、`pageshow`，離頁即停音並釋放、回前景平滑淡入恢復）。
   - `storage.js`（`?v=16`）：本機 `localStorage`（key `cu_mutual_carnival_v1`）雙軌進度（**15 金星 ★ ＋ 5 枚🔥幹部魔王赤章**）、6 級稱號、10 枚成就勳章，v16 加 `tour:{visited, persona, guideDismissed}`（`markVisited／getTour／setPersona／dismissGuide`；舊存檔自動補預設）；`resetAll()` 只清挑戰區、保留導覽紀錄。
   - `handbook.js`（`?v=17`）：📖 8 大基金速查圖鑑；共用模板 `renderFundDoc(f)`、`escapeHtml()`；搜尋也會搜導覽內容（含 `keyCautions`）。
@@ -124,13 +126,14 @@
   - `game4_life85.js`（85 歲人生摩天輪：真・SVG 旋轉命運輪盤＋撥片音效＋風險雷達＋跨齡保單資格鎖定如 63 歲未續防癌一鎖定 72 歲計畫三、72 歲未保松年鎖定 82 歲續約、63 歲退股拉低 LS 100% 水位；輕鬆版 5 核心站＋2 格大字儀表板＋免費建議／魔王版完整 7 站＋4 格儀表板）
   - `game5_calendar.js`（25 號送件大亂鬥：信封滑入＆投遞動畫＋可折疊開保月口訣小抄＋25 號櫃檯實戰題；輕鬆版不限時 5 封附提示／魔王版 85s 11 封含年度最後截止日）
 - `js/app.js`（`?v=17`；2026-11-23 起一開始呼叫 `LAIFU_GATE.init()`，開場短片關掉或沒有短片時呼叫 `LAIFU_GATE.require()`，從 LINE 登入回來不播短片）：全站狀態控制；`openFundCard／openHubInfo` 轉給 TOUR；`setStageFilterUI()` 同步兩組身分按鈕與說明列；挑戰區清單（難度條、護照入口）；遊戲中切換難度二次確認；返回鍵層級管理（`LAYER_IDS`＋`MutationObserver`＋`popstate`）；開場短片有聲／開聲音按鈕；`file://` 與 3D 失敗時的 2D 導覽（8 站＋挑戰區）。
-- `js/scene/island3d.js`（`?v=16`，module）：Three.js 19 格微縮島、GPU 波浪、手機陰影降載；**導覽站名牌**（站號 1～8、已逛 ✅、你在這裡 📍，`roundRectPath` 畫圓角）＋未逛站呼吸光圈；遊戲名牌降為白牌「🎮 名稱 ★」；`focusById(id, onArrive, {distance})`、`setActiveStop`、`setTourLinks`、`syncTour`、`setViewInset`（`camera.setViewOffset` 平滑偏移）、`setStageFilter(key, ids)`；`pulseBooth`、`triggerFireworks`、熱氣球彩蛋照舊。module 載入失敗由 `onerror` 切 2D。
-- `_headers`：Cloudflare Workers Static Assets 快取與安全標頭（`/`、`/index.html`、`/assets/manifest.json` 為 `max-age=0, must-revalidate`；CSS/JS `max-age=3600`；圖片／音檔／影片 `max-age=86400, stale-while-revalidate=604800`；全域 `X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`）。
+- `js/scene/island3d.js`（`?v=18`，module）：Three.js 19 格微縮島＋**Blender 5.3 Draco 混合升級（2026-11-29）**：開場短片關掉後動態載入 `GLTFLoader`／`DRACOLoader`（`workerLimit=1`）／`RoomEnvironment`（選擇性 IBL 只套於精雕建築與金屬），無縫將全島 19 格地標、6 座衛星離島（紅白條紋燈塔／雙風車／茶園涼亭／海灘陽傘／沙洲礁岩）、雙車頭台灣高鐵 700T、迷你巴士、帆船與渡輪、小飛機、全通關熱氣球、3D 草帽彩旗小管家（`setActiveStop` 跨格蹦跳陪逛＋揮手）與 `InstancedMesh` 樹／路燈替換為 `assets/models/mutual_island.glb?v=2`（失敗自動沿用舊程式版）；海面改用 128×128 預計算岸線距離貼圖（淺灘漸層＋拍岸白沫＋波光，零每像素迴圈）；防癌站飄落櫻花瓣、夜景全島路燈與石燈籠柔光暈、全螢幕遮罩時自動暫停 3D 省電；`flyToEntry` 限制北排鏡頭維持正面取景不退進山坡。原有導覽名牌、協作光弧、`setViewInset`、煙火與 2D 降級介面皆完整保留。
+- `_headers`：Cloudflare Workers Static Assets 快取與安全標頭（`/`、`/index.html`、`/assets/manifest.json` 為 `max-age=0, must-revalidate`；CSS/JS `max-age=3600`；圖片／音檔／影片／3D 模型 `/assets/models/*` `max-age=86400, stale-while-revalidate=604800`；全域 `X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`）。
 
 ### 多媒體資產清冊（位於 `assets/`，皆已於 `assets/manifest.json` 啟用）
 
 | 類別 | 數量 | 規格與來源 |
 | --- | --- | --- |
+| 3D 微縮島模型 (`assets/models/`) | 1 檔 | `mutual_island.glb`（**505.1 KB**，Draco 壓縮＋牆角頂點 AO `COLOR_0`，36,808 三角面；由本機 Blender 5.3 執行 `tools/build_blender_island.py`＋`tools/blender_island_stage2.py` 自動生成，涵蓋全島 19 格、衛星離島、載具、3D 小管家與樹／燈原型） |
 | 角色立繪 (`assets/images/`) | 10 檔（12 槽位映射） | 黏土微縮風格 JPG（26–40 KB／張），含 `mascot_host.jpg` 與 9 位情境角色 |
 | 開場／勝利短片 (`assets/videos/`) | 2 檔 | Google Flow 720p 16:9 MP4：`intro_carnival.mp4`（1.97 MB，8.0s；2026-11-24 用 `Omni 1.2 Flash` 重新生成，換掉 Veo 3.1 Lite 的舊片，見 §4 第 23 點）、`victory_fireworks.mp4`（Veo 3.1 Lite，4.26 MB，7.9s，同日逐 0.5 秒看過，沒有怪畫面） |
 | 台灣國語語音 (`assets/audio/vo_*.mp3`) | 7 檔 | Edge-TTS 生成（`tools/generate_audio_local.py`）：開場、勝利、5 大攤位導覽 |
@@ -145,7 +148,7 @@
   - `generate_audio_local.py`（Edge-TTS 國語語音）
   - `generate_taigi_ithuan.py`（意傳媠聲台語語音，支援跳過已存在檔補錄 10 句）
   - `generate_audio_colab.ipynb`（歷史備存；**已實測捨棄 `musicgen-small`，日後配樂升級請改用 Google Flow Music**）
-  - `build_blender_island.py`（選配：日後若匯入 `assets/models/carnival_island.glb` 可自動接管）
+  - `build_blender_island.py` ＋ `blender_island_stage2.py`（2026-11-29 升級：背景執行 Blender 5.3 一鍵產製全島 19 格＋衛星離島＋載具＋3D 小管家＋道具之 Draco 壓縮與頂點 AO 模型 `assets/models/mutual_island.glb`，總檔 505.1 KB）
   - `google_flow_prompts.md`（視覺與影片提示詞紀錄）
   - `generate_stop_voice.py`（2026-11-23：每站語音導覽。讀 `tour_content.js` 的 `voice`，用 Gemini 語音（Vertex AI `gemini-3.8-flash-tts`、`Sulafat`、`cmn-TW`）錄音，再用 `gemini-3.1-flash-lite` 聽寫：稿子的數字少一個或相似度低於 0.90 就重錄，最多 3 次、留最好的；最後 ffmpeg 去頭尾靜音、平均音量調到約 `-18.5 dB`，寫到 `assets/audio/vo_stop_<站>.mp3`。`--list` 只列字數不花錢；`--stop <站>` 只重做一站；`--cap` 設這次花費上限（預設 US$0.20）。金鑰讀環境變數 `GOOGLE_TTS_API_KEY` 或 `--env` 指定的 `.env`，專案代號用 `--project` 或 `GOOGLE_TTS_PROJECT`。送出去的只有導覽稿文字和錄好的語音）
   - 自動測試（2026-11-23 從 AI 暫存區搬進來；都開全新瀏覽設定檔，不動使用者的 `localStorage`；截圖放系統暫存資料夾 `cu_island_tests\`；全部通過 exit 0）：
@@ -179,7 +182,7 @@
 12. **`file://` 雙擊相容**：保留 `start_game.bat`（起 `127.0.0.1:8765`）與 2D 離線降級介面（v16 起列 8 站＋導覽首頁＋挑戰區）。
 13. **舊 iPhone 沒有 `ctx.roundRect`（v16 已修）**：iOS 16 以前的 Safari 沒有這個 Canvas 指令，名牌一畫就丟錯，整座 3D 島載不出來 → 一律用 `roundRectPath()`（`share_card.js` 也是自己畫的 `drawRoundRect`）。
 14. **手機返回鍵直接離站（v16 已修）**：原本沒有任何 history 處理 → 抽屜／彈窗打開時 `pushState`，返回鍵依序關彈窗 → 抽屜；畫面按鈕關掉最後一層時 `history.back()` 並忽略下一次 popstate。開場短片不納入（自動開啟、沒有使用者手勢）。
-15. **用 Chrome 擴充功能測 3D 會誤判鏡頭**：背景視窗的 `requestAnimationFrame` 被降到約 1.5 fps，鏡頭飛行與畫面偏移要十幾秒才到位；截圖前多等、或用 `performance` 量 fps，不要以為鏡頭算錯。另外 Chrome 視窗縮不到 390px 寬時，用同源頁面內嵌 `390×844` iframe（`transform: scale()`）模擬手機。
+15. **用 Chrome 擴充功能測 3D 會誤判鏡頭**：背景視窗的 `requestAnimationFrame` 被降到約 1.5 fps，鏡頭飛行與畫面偏移要十幾秒才到位；截圖前多等、或用 `performance` 量 fps，不要以為鏡頭算錯。另外 Chrome 視窗縮不到 390px 寬時，用同源頁面內嵌 `390×844` iframe（`transform: scale()`）模擬手機。使用者這台電腦的 Chrome 可視區只有約 1280×495（螢幕放大顯示），`resize_window` 也放不大：操作網頁時截圖用 `scale` 0.6 看全貌，小按鈕先用 `zoom` 看清楚再點。
 16. **半高抽屜蓋住島景彈窗（v16 已修）**：`.float-top-bar` 自成堆疊層（z-index 20），彈窗再高也會在抽屜（40）下面 → 彈窗打開時頂部列加 `.popover-open`（z-index 50）。
 17. **有聲自動播放會被擋**：手機、LINE、首次造訪的 Chrome 都不准未互動就出聲 → 先試有聲、失敗改靜音＋大顆開聲音鈕；靜音播完要 `SOUND.releaseVideoHold()`，不然背景音樂永遠不會開始。Chrome 一旦在該網站被點過，之後就會放行有聲播放，測「被擋」情境要換一個沒點過的網址（例如 `localhost` 對 `127.0.0.1`）。
 18. **既有資料的錯漏（v16 盤點，2026-11-22 已修正）**：
@@ -221,7 +224,7 @@
     - 處理經過：先剪到 5.0 秒當備案；使用者決定用 Google Flow 重新生成，由 Claude 用 Chrome 擴充功能在使用者的 Flow 帳號操作。第二版提示詞（`tools/google_flow_prompts.md`）生成 4 支：`Veo 3.1 - Lite` 2 支（每支 10 點）、`Omni 1.2 Flash` 720p 8 秒 2 支（每支 24 點），共 68 點。逐格檢查：Omni 兩支的列車都是 3 節、從頭到尾同一台；Lite 一支列車很長但沒分裂（畫面裡有兩座摩天輪），另一支列車開著開著從 4 節變 6 節（淘汰）。做比較頁給使用者看，使用者選 Omni 第 1 支（圓形小島遠景、鏡頭慢慢推近，莫蘭迪色低面數山丘，跟網站 3D 島最搭）。
     - 換進網站前的處理：`ffmpeg -i Flow原檔 -map 0:v:0 -map 0:a:0 -c:v copy -af "volume=4.1dB" -c:a aac -b:a 160k -ar 48000 -ac 2 -movflags +faststart 新檔`。畫面不重新壓縮（跟原檔逐格比 PSNR 無限大＝完全相同）；聲音調大 4.1 dB，平均 -21.7 dB、最大 -4.0 dB，跟舊開場一樣（背景音樂平均 -19.3 dB）；Flow 下載的檔案夾了約 1 MB 的 `free` 空白填充，重新包裝後 3.03 MB → 1.97 MB。聲音是音樂盒旋律＋海浪，頻譜上看不到人聲（沒用耳朵聽過）。
     - 沒採用的剪短做法（備案）：`ffmpeg -i 原片 -t 5.0 -c:v libx264 -preset slow -crf 20 -profile:v high -pix_fmt yuv420p -af "afade=t=out:st=4.4:d=0.6" -c:a aac -b:a 160k -ar 48000 -ac 2 -movflags +faststart 新檔`（跟原片前 5 秒比 SSIM 0.994，結尾聲音淡出避免爆音）。舊片留在 Git 歷史裡（`git log -- assets/videos/intro_carnival.mp4` 找得到）。
-    - Google Flow 操作（2026-11-24）：網址已改成 `https://flow.google.com/`，要用使用者的個人 Google 帳號（網址 `/u/1/`；Chrome 的預設帳號進不去 Flow）。舊片在專案「11月 22 - 00:12」。生成設定在輸入框右邊的小方塊：圖片／影片、影格／素材、16:9、模型、解析度、長度、x1～x4，下方會顯示要用幾點；剩餘點數在右上角頭像。每組結果右邊的「批次下載」會存成 `下載 (N).zip` 到使用者的「下載」資料夾。`Veo 3.1 - Fast`、`Veo 3.1 - Quality`、`Omni 1.1 Flash` 會在 2026-12-05 停用。Chrome 沒開時擴充功能連不上，要先開 Chrome。
+    - Google Flow 操作（2026-11-24）：網址已改成 `https://flow.google.com/`，要用使用者的個人 Google 帳號（網址 `/u/1/`；Chrome 的預設帳號進不去 Flow）。舊片在專案「11月 22 - 00:12」。生成設定在輸入框右邊的小方塊：圖片／影片、影格／素材、16:9、模型、解析度、長度、x1～x4，下方會顯示要用幾點；剩餘點數在右上角頭像。每組結果右邊的「批次下載」會存成 `下載 (N).zip` 到使用者的「下載」資料夾。`Veo 3.1 - Fast`、`Veo 3.1 - Quality`、`Omni 1.1 Flash` 會在 2026-12-05 停用。Chrome 沒開時擴充功能連不上（`list_connected_browsers` 回空的），用 PowerShell 開 `C:\Program Files\Google\Chrome\Application\chrome.exe`、等幾秒就連得上。下載的 zip 解壓到暫存資料夾裡各自的新資料夾；Omni 的檔名含「…」，在 Git Bash 跑 ffmpeg 前先複製成英數檔名。
     - AI 看不到影片：用 ffmpeg 每 0.5 秒擷取一格拼成一張圖（`fps=2,scale=480:-1,drawtext=…%{pts\:hms}…,tile=4x4`），列車那一帶再用 `crop` 放大、每 0.25 秒一格看，可疑的地方用 `select='between(t\,起\,迄)'` 逐格看。換新影片時整支都要這樣看過一次；列車要比對車頭、車尾位置，才看得出「越開越長」這種慢慢變的怪畫面。
     - Flow 下載的原檔內嵌 Google 的 C2PA 內容憑證（`uuid` 區塊，標示是 AI 生成）；剪輯或重新包裝後憑證本來就會失效，ffmpeg 也不會帶過去，這是正常的。
     - 測試：`python tools/test_intro_video.py`（上線後加 `--prod`）檢查網址是新的 `?v=`、長度合理、有聲（桌機）和被擋改靜音（手機）兩種情境播完都會自己關掉進島、Console 0 錯誤；`tools/test_laifu_gate.py` 23 項照樣要過（短片關掉才檢查好友）。上線後再用 `curl` 抓正式站短片算 SHA-256，要跟本機檔案一樣。桌機尺寸不要在播放中截 3D 畫面的圖：無頭瀏覽器用軟體算圖，截一張要十幾秒，測試計時會變成「影片播了 17 秒」的假警報（影片本身 7.8 秒就播完）。
@@ -296,7 +299,8 @@ curl.exe -sI "$base/tools/generate_audio_local.py" | Select-String "^HTTP/"  # �
 - [x] 分享連結、戰績卡／路線卡的 QR code 改成互助島的 LINE 入口 `https://liff.line.me/2009715141-C0OePFPc`（2026-11-23 使用者同意）：在 LINE 裡點開，LINE 先問許可、加好友再開網站，不會「看完片頭跳去 LINE 登入再跳回來」。兩張卡用 Playwright 畫出來、OpenCV 實掃都掃得出 LINE 入口；已部署（版本 `23cb3983-ba76-4f97-a91b-2c196bfc8951`），正式站兩張卡 5 項、守門 6 項都過；LINE 入口網址用一般瀏覽器打開也會轉到互助島。換 LIFF 入口時，`share_card.js` 的 `GAME_URL`、`QR_MATRIX` 和 `laifu_gate.js` 的 `QR_ISLAND` 要一起重產。
 - [x] 開場短片換成 Google Flow 重新生成的版本（2026-11-24，原片 5.1 秒起高鐵一台變兩台，見 §4 第 23 點；用第二版提示詞生成 4 支，使用者選 `Omni 1.2 Flash` 第 1 支）：本機短片 11 項、守門 23 項都過；已部署（版本 `65578741-322e-4081-826f-ab38afca622b`），正式站短片 11 項、真的 LINE 程式守門 6 項都過，正式站短片跟本機檔案 SHA-256 相同。手機 LINE 實機播放由使用者試。
 - [ ] 語音導覽的台語版（意傳媠聲，`ffmpeg` 調到約 `-18.5 dBFS`）：使用者要的話再做；台語稿要另外寫成台語說法，不能直接把華語稿丟進去。
-- [ ] 小管家角色在島上走到目前這站（沿用島民走路動畫）。
+- [x] 小管家角色在島上走到目前這站（2026-11-29 納入 Blender 5.3 + Three.js 混合升級完成：依 `mascot_host.jpg` 捏出草帽彩旗＋橘紅背心 3D 小管家，導覽切站時沿弧線蹦跳走到目前這站並揮動手持印章打招呼）。
+- [x] Blender 5.3 + Three.js 全島 19 格＋6 座衛星離島混合升級（2026-11-29 已部署上線，版本 `bcc5ed4d-9ccd-498d-ba17-2fd114088625`）：手作建築微縮＋黏土溫潤感、`assets/models/mutual_island.glb`（505.1 KB，Draco＋頂點 AO，正式站 SHA-256 一致）、選擇性 IBL 環境柔光、128×128 預計算漸層浪花海面、防癌站飄落櫻花瓣、夜景全島路燈與石燈籠柔光暈、北排鏡頭固定正面取景、載入失敗自動降級原程式島；正式站 3D 桌機／手機、來福守門 6/6、分享卡 5/5、語音導覽 13/13 全過。
 - [x] 修正 §4 第 18 點的遊戲題庫與 `funds_data.js` 錯漏（2026-11-22）。
 - [ ] 於 `index.html` 加入 Open Graph（`og:url`、`og:title`、`og:description`、`og:image`）與 `theme-color`，強化 LINE 群組轉貼連結時的縮圖預覽卡片。
 - [ ] 透過 `cu-portal-manager` 技能將《儲互社互助島》掛載至「儲互社督導管理入口網（`cu-board-info-site`）」。

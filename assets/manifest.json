@@ -1,5 +1,5 @@
 {
-  "model3d": false,
+  "model3d": true,
   "videos": {
     "intro": true,
     "victory": true
