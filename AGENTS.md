@@ -228,6 +228,19 @@
     - AI 看不到影片：用 ffmpeg 每 0.5 秒擷取一格拼成一張圖（`fps=2,scale=480:-1,drawtext=…%{pts\:hms}…,tile=4x4`），列車那一帶再用 `crop` 放大、每 0.25 秒一格看，可疑的地方用 `select='between(t\,起\,迄)'` 逐格看。換新影片時整支都要這樣看過一次；列車要比對車頭、車尾位置，才看得出「越開越長」這種慢慢變的怪畫面。
     - Flow 下載的原檔內嵌 Google 的 C2PA 內容憑證（`uuid` 區塊，標示是 AI 生成）；剪輯或重新包裝後憑證本來就會失效，ffmpeg 也不會帶過去，這是正常的。
     - 測試：`python tools/test_intro_video.py`（上線後加 `--prod`）檢查網址是新的 `?v=`、長度合理、有聲（桌機）和被擋改靜音（手機）兩種情境播完都會自己關掉進島、Console 0 錯誤；`tools/test_laifu_gate.py` 23 項照樣要過（短片關掉才檢查好友）。上線後再用 `curl` 抓正式站短片算 SHA-256，要跟本機檔案一樣。桌機尺寸不要在播放中截 3D 畫面的圖：無頭瀏覽器用軟體算圖，截一張要十幾秒，測試計時會變成「影片播了 17 秒」的假警報（影片本身 7.8 秒就播完）。
+24. **Blender 5.3 + Three.js 混合升級的建置與避坑紀錄（2026-11-29）**：
+    - **本機自動重建指令**：本機已裝 Blender 5.3（`C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`），背景重產 `assets/models/mutual_island.glb` 指令為：`& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --background --factory-startup --python tools\build_blender_island.py`（同時載入 `tools/blender_island_stage2.py`，免開 Blender 視窗，約 15 秒產完並自檢所有節點、Draco 與 `COLOR_0`）。體積上限控制在 **≤ 1.5 MB**（目前 505.1 KB、36,808 三角面）；改完記得同步把 `js/core/assets_manifest.js` 裡的 `mutual_island.glb?v=` 加 1。
+    - **Blender 5.3 glTF 匯出與命名契約**：座標轉換為 Blender `(X, Y, Z)` → Three.js `(X, Z, -Y)`（正面朝鏡頭為 Blender `-Y`）；頂點色參數必須用 `export_vertex_color='ACTIVE'`（非舊版 `export_colors`），以 `BVHTree` 計算牆角陰影（頂點 AO）寫入 `Col` 匯出成 `COLOR_0`。發光材質須以 `Mat_Window`／`Mat_Lantern` 開頭、夜景光暈位置放 `glow_*` 空節點，Three.js 載入時會自動接上 24H 日夜點燈與柔光暈；`Material.use_nodes` 在 5.3 有 6.0 棄用警告但不影響結果。
+    - **Three.js `0.160.0` 三個效能與相容地雷**：
+      - ① `0.160.0` **沒有** `scene.environmentIntensity`（r163 才新增），且**不可**設全域 `scene.environment`（會讓滿版海面與遠山每像素都做 PMREM 環境貼圖採樣，手機掉幀且無頭瀏覽器拖慢到讓 `test_search_reveal.py` 超時）→ 改採選擇性 `m.envMap = envTexture`，只套在 GLB 精雕建築與金屬材質，並在 `setTimeOfDay()` 隨 `nightFactor` 調整 `envMapIntensity`。
+      - ② 海面著色器**不可**在片元著色器裡跑 25 座島嶼距離 `for` 迴圈（每像素 25 次開根號會卡死中低階手機與軟體算圖）→ 改於 `init3D()` 預計算一張 `128×128` 岸線距離 `DataTexture`，片元著色器每像素只查 1 次貼圖。
+      - ③ `GLTFLoader`、`DRACOLoader`（`setWorkerLimit(1)`）、`RoomEnvironment` 改在開場短片關掉後**動態 `import()`**，不跟片頭搶頻寬與 CPU；`animate()` 透過 `isCanvasOccluded()` 在全螢幕遮罩（來福守門、開場短片、圖鑑、護照、路線卡、結算、手機全螢幕抽屜）開啟時暫停 `renderer.render()` 省電。
+      - ④ 微縮樹與路燈用 `InstancedMesh` 且樹面數壓低（`u=7,v=5` / `u=6,v=4`），遠山樹、路燈、小配件、遠距離島與窗／燈材質關閉 `castShadow`；手機 `pixelRatio` 上限設 `1.5`（桌機 `2`）。
+    - **高架橋避讓、列車朝向與北排鏡頭**：
+      - 高鐵 700T 行駛朝向一律用 `hsrCurve.getTangentAt(u)`（`lookAt(pos + tan)`），不可讓加了 `offsetY` 的車體 `lookAt` 沒加高度的 `pAhead`（會整台斜翹約 19°）；高架橋寬度維持 `0.62`，高鐵走內側（`-0.12`）、迷你巴士走外側（`+0.19`）才不會重疊穿模。
+      - `senior`（松年湯屋）、`game2`（互助配對診所）、`scenic_oldtown`（文化街區）上方有高架橋經過，建築須避開橋下區域，確保選中格子抬升 `+0.32` 時仍零穿模。
+      - 北排地標（`officer`、`ci`、`game4`、`cancer`、`scenic_park`）在 `flyToEntry()` 中強制 `dir.z >= 0.55` 維持正面取景，避免鏡頭退進北方山坡裡。
+    - **正式站 GLB 驗收提醒**：Cloudflare 會擋 Python `urllib` 預設 UA（403），且本機 PowerShell 可能未載入 `Get-FileHash` → 下載正式站檔一律用 `curl.exe -sL`，再用 Python `hashlib.sha256` 比對本機與正式站檔案一致。無頭瀏覽器跑 `test_intro_video.py` 手機段時，播放中截圖仍可能因軟體算圖卡十幾秒而出現假警報（實際影片在 8.04 秒準時播完）。
 
 ---
 
@@ -263,7 +276,9 @@ wrangler deploy             # 正式發佈至 https://cu-mutual-island.rock90340
 $base = "https://cu-mutual-island.rock903400.workers.dev"
 curl.exe -sI "$base/" | Select-String "^HTTP/|^cache-control:|^x-content-type-options:"
 curl.exe -sI "$base/assets/manifest.json" | Select-String "^HTTP/|^cache-control:"
+curl.exe -sI "$base/assets/models/mutual_island.glb" | Select-String "^HTTP/|^cache-control:"
 curl.exe -sI "$base/wrangler.jsonc" | Select-String "^HTTP/"      # 必須 404
+curl.exe -sI "$base/tools/build_blender_island.py" | Select-String "^HTTP/"  # 必須 404
 curl.exe -sI "$base/tools/generate_audio_local.py" | Select-String "^HTTP/"  # 必須 404
 ```
 並以 Chrome（含手機 `390×844` 視窗）開啟正式網址確認 **Console 0 Errors**、頂部單排無折行與無破版。
@@ -278,6 +293,7 @@ curl.exe -sI "$base/tools/generate_audio_local.py" | Select-String "^HTTP/"  # �
 7. 語音導覽有改動時（`python tools/test_voice_guide.py`，上線後加 `--prod`）：用 `--autoplay-policy=user-gesture-required` 開 Chromium，點「唸給我聽」要真的在播、按「下一站」要自動接著唸且上一站停掉、再按一下要停、自己按停後換站不自動唸、`visibilitychange`（模擬切到背景）要立刻停、靜音時按要跳提示、關抽屜要停；`vo_stop_*.mp3` 只在按下時才出現 200／206 請求。
 8. 來福好友守門有改動時：`python tools/test_laifu_gate.py`（假 LINE 23 項）；上線後 `python tools/test_laifu_gate_prod.py`：無頭 Chrome 開正式站，關掉開場短片後狀態要是 `login`（不是 `error`）、畫面上的 QR 掃得出 `https://liff.line.me/2009715141-C0OePFPc`。注意：正式站測試前要先在首頁記下 `localStorage`（見 §4 第 19 點）。
 9. 開場短片有換時：`python tools/test_intro_video.py`（11 項），上線後加 `--prod`；換影片前先照 §4 第 23 點逐格看過有沒有怪畫面。
+10. 3D 模型或 `island3d.js` 有改動時：重跑 Blender 5.3 建置確認 `BUILD_OK` 且總檔 ≤ 1.5 MB、升版 `?v=`、`node --input-type=module --check` 無語法錯，截圖目視檢查桌機（白天／夕陽／夜景）與手機 `390×844` 無穿模（特別檢查松年湯屋、診所、老街與高架橋及北排正面取景），並重跑 `test_search_reveal.py`、`test_laifu_gate.py`、`test_voice_guide.py`、`test_share_cards.py`；上線後以 `curl.exe -sL`＋Python `hashlib` 核對正式站 `mutual_island.glb` SHA-256 與本機一致。
 
 ---
 
